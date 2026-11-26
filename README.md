@@ -1,20 +1,23 @@
 # Autonomi GitHub Actions
 
-Reusable GitHub Actions for testing and managing Autonomi networks. These actions provide an easy way to spin up local Autonomi testnets with EVM support for CI/CD pipelines.
+Reusable GitHub Actions for testing and managing Autonomi networks. These actions provide an easy way to spin up local Autonomi testnets with EVM support for CI/CD pipelines across **Windows**, **macOS**, and **Linux** platforms.
 
 ## Actions
 
 ### 🚀 spawn-autonomi-network
 
-Starts a local Autonomi testnet with optional EVM support. This action handles all prerequisites, downloads binaries, and configures the network automatically.
+Starts a local Autonomi testnet with optional EVM support. This action handles all prerequisites, downloads binaries, and configures the network automatically across all supported platforms.
 
 **Features:**
-- Downloads and caches Autonomi binaries
+- **Cross-platform support** (Windows, macOS, Linux)
+- **Multi-architecture support** (x86_64, ARM64)
+- Downloads and caches platform-specific Autonomi binaries
 - Builds EVM testnet from source if needed
 - Configurable node count and network settings
 - Automatic peer discovery and network verification
 - Support for custom rewards addresses
 - Automatically extracts and sets SECRET_KEY for ant CLI operations
+- Platform-specific binary naming and path handling
 
 **Usage:**
 ```yaml
@@ -44,14 +47,16 @@ Starts a local Autonomi testnet with optional EVM support. This action handles a
 
 ### 🧹 cleanup-autonomi-network
 
-Stops Autonomi network processes and cleans up resources. Always use this action to ensure proper cleanup of network resources.
+Stops Autonomi network processes and cleans up resources across all platforms. Always use this action to ensure proper cleanup of network resources.
 
 **Features:**
-- Graceful network shutdown
+- **Cross-platform process management** (Windows, macOS, Linux)
+- Graceful network shutdown with platform-specific commands
 - Process cleanup with fallback mechanisms
 - Optional log collection and upload
 - Configurable directory preservation
 - Comprehensive cleanup verification
+- Platform-specific binary detection and termination
 
 **Usage:**
 ```yaml
@@ -77,7 +82,7 @@ Stops Autonomi network processes and cleans up resources. Always use this action
 
 ## Complete Example
 
-Here's a complete workflow that demonstrates both actions:
+Here's a complete workflow that demonstrates both actions across multiple platforms:
 
 ```yaml
 name: Test with Autonomi Network
@@ -90,8 +95,11 @@ on:
 
 jobs:
   test-with-autonomi:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     
     steps:
       - name: Checkout code
@@ -105,14 +113,22 @@ jobs:
           enable-evm: 'true'
       
       - name: Run your tests
+        shell: bash
         run: |
           # Your test commands here using ant CLI
           # Use --local flag to connect to the local network automatically
-          
+
+          # Platform-specific binary handling
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            ANT_BIN="ant.exe"
+          else
+            ANT_BIN="ant"
+          fi
+
           # Example: Upload a file
           echo "Test data" > test.txt
-          ant --local file upload test.txt --public
-          
+          $ANT_BIN --local file upload test.txt --public
+
           # The network peer address is also available as: ${{ steps.start-network.outputs.peer-address }}
           echo "Network is running, peer: ${{ steps.start-network.outputs.peer-address }}"
           
@@ -137,10 +153,11 @@ The actions set up several environment variables that your tests can use:
 
 ## Requirements
 
-- **OS**: Ubuntu (latest versions recommended)
-- **Runner**: These actions install system dependencies and require `sudo` access
+- **OS**: Windows, macOS, or Linux (latest GitHub runner versions recommended)
+- **Runner**: These actions install system dependencies and may require `sudo` access on Unix-like systems
 - **Rust**: The spawn action installs the Rust toolchain automatically
 - **Foundry**: Installed automatically when EVM support is enabled
+- **Architecture**: Supports x86_64 and ARM64 (platform availability depends on GitHub runner support)
 
 ## Advanced Usage
 
@@ -172,6 +189,33 @@ The actions set up several environment variables that your tests can use:
     keep-directories: 'true'  # Preserve for debugging
 ```
 
+### Platform-Specific Configuration
+
+The actions automatically detect the platform and architecture, but you can also use conditional configuration:
+
+```yaml
+- name: Configure platform-specific settings
+  run: |
+    if [[ "${{ runner.os }}" == "Windows" ]]; then
+      echo "NODE_COUNT=15" >> $GITHUB_ENV  # Smaller network for Windows
+    else
+      echo "NODE_COUNT=25" >> $GITHUB_ENV
+    fi
+
+- uses: maidsafe/autonomi-actions/spawn-autonomi-network@v1
+  with:
+    node-count: ${{ env.NODE_COUNT }}
+```
+
+### Using Legacy Actions
+
+If you need the original Linux-only functionality, you can still use the legacy actions:
+
+```yaml
+- uses: maidsafe/autonomi-actions/spawn-autonomi-network/legacy_action@v1
+- uses: maidsafe/autonomi-actions/cleanup-autonomi-network/legacy_action@v1
+```
+
 ## Troubleshooting
 
 ### Network Startup Issues
@@ -191,6 +235,25 @@ The actions set up several environment variables that your tests can use:
 1. Verify the `autonomi-version` parameter matches a valid GitHub release
 2. Check network connectivity in the runner environment
 3. The action supports both `stable-X.X.X` and `X.X.X` version formats
+4. Ensure the requested version has binaries available for your platform and architecture
+5. Check the GitHub releases page for available binary variants
+
+### Platform-Specific Issues
+
+**Windows:**
+- Ensure PowerShell execution policies allow script execution
+- Some antivirus software may flag the binaries - whitelist if necessary
+- Network startup may be slower than on Unix-like systems
+
+**macOS:**
+- ARM64 runners (M1) may have different performance characteristics
+- Ensure Homebrew is available for dependency installation
+- Gatekeeper may require binary verification for unsigned binaries
+
+**Linux:**
+- Different distributions may have varying package availability
+- Ensure sufficient permissions for `/usr/local/bin` installation
+- Container environments may require additional configuration
 
 ## Contributing
 

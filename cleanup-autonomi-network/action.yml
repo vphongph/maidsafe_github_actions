@@ -1,5 +1,5 @@
 name: 'Cleanup Autonomi Network'
-description: 'Stops local Autonomi testnet and EVM processes, cleans up resources'
+description: 'Stops local Autonomi testnet and EVM processes, cleans up resources - cross-platform'
 author: 'MaidSafe'
 
 branding:
@@ -11,12 +11,12 @@ inputs:
     description: 'Whether to upload logs as artifacts'
     required: false
     default: 'false'
-  
+
   keep-directories:
     description: 'Whether to keep network directories after cleanup'
     required: false
     default: 'true'
-  
+
   timeout-minutes:
     description: 'Maximum time to wait for cleanup operations'
     required: false
@@ -30,31 +30,71 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    - name: Detect platform
+      id: platform
+      shell: bash
+      run: |
+        echo "Detecting platform for cleanup..."
+
+        # Detect OS
+        case "${{ runner.os }}" in
+          "Linux")
+            PLATFORM="linux"
+            ;;
+          "macOS")
+            PLATFORM="darwin"
+            ;;
+          "Windows")
+            PLATFORM="windows"
+            ;;
+          *)
+            echo "❌ ERROR: Unsupported platform: ${{ runner.os }}"
+            exit 1
+            ;;
+        esac
+
+        echo "platform=$PLATFORM" >> $GITHUB_OUTPUT
+        echo "✅ Platform: $PLATFORM"
+
     - name: Install cleanup prerequisites
       shell: bash
       run: |
-        echo "Installing cleanup prerequisites..."
-        
-        # Ensure basic tools are available
-        if ! command -v ps &> /dev/null; then
-          echo "Warning: ps command not found - process verification may fail"
-        fi
-        
-        if ! command -v pkill &> /dev/null; then
-          echo "⚠️  WARNING: pkill command not found - trying to install procps"
-          sudo apt-get update && sudo apt-get install -y procps || {
-            echo "❌ ERROR: Could not install procps. Process cleanup may be incomplete."
-            echo "   Manual cleanup may be required after this action completes."
-          }
-        fi
-        
-        if ! command -v netstat &> /dev/null; then
-          echo "Installing net-tools for network diagnostics..."
-          sudo apt-get update && sudo apt-get install -y net-tools || {
-            echo "⚠️  WARNING: Could not install net-tools. Network diagnostics will be limited."
-          }
-        fi
-        
+        echo "Installing cleanup prerequisites for ${{ steps.platform.outputs.platform }}..."
+
+        case "${{ steps.platform.outputs.platform }}" in
+          "linux")
+            # Ensure basic tools are available
+            if ! command -v ps &> /dev/null; then
+              echo "Warning: ps command not found - process verification may fail"
+            fi
+
+            if ! command -v pkill &> /dev/null; then
+              echo "⚠️  WARNING: pkill command not found - trying to install procps"
+              sudo apt-get update && sudo apt-get install -y procps || {
+                echo "❌ ERROR: Could not install procps. Process cleanup may be incomplete."
+                echo "   Manual cleanup may be required after this action completes."
+              }
+            fi
+
+            if ! command -v netstat &> /dev/null; then
+              echo "Installing net-tools for network diagnostics..."
+              sudo apt-get update && sudo apt-get install -y net-tools || {
+                echo "⚠️  WARNING: Could not install net-tools. Network diagnostics will be limited."
+              }
+            fi
+            ;;
+
+          "darwin")
+            # macOS has most tools built-in
+            echo "macOS: Using built-in process management tools"
+            ;;
+
+          "windows")
+            # Windows has built-in tools
+            echo "Windows: Using built-in process management tools (tasklist, taskkill)"
+            ;;
+        esac
+
         echo "Prerequisites check completed"
 
     - name: Stop Autonomi network processes
@@ -64,26 +104,47 @@ runs:
         echo "=========================================="
         echo "Starting Autonomi Network Cleanup"
         echo "=========================================="
-        
+
         cleanup_status="success"
-        
+
+        # Platform-specific binary names
+        if [[ "${{ steps.platform.outputs.platform }}" == "windows" ]]; then
+          ANTCTL_BIN="antctl.exe"
+        else
+          ANTCTL_BIN="antctl"
+        fi
+
         # Stop antctl local network
         echo "Stopping local Autonomi network..."
-        echo "Checking for antctl binary..."
-        which antctl || echo "antctl not found in PATH"
-        
-        if command -v antctl &> /dev/null; then
+        echo "Checking for $ANTCTL_BIN binary..."
+
+        # Try to find antctl in common locations
+        ANTCTL_PATH=""
+        if command -v $ANTCTL_BIN &> /dev/null; then
+          ANTCTL_PATH=$(which $ANTCTL_BIN)
+          echo "Found $ANTCTL_BIN at: $ANTCTL_PATH"
+        elif [[ "${{ steps.platform.outputs.platform }}" == "linux" ]] && [ -f "/usr/local/bin/antctl" ]; then
+          ANTCTL_PATH="/usr/local/bin/antctl"
+          echo "Found antctl at: $ANTCTL_PATH"
+        elif [[ "${{ steps.platform.outputs.platform }}" == "darwin" ]] && [ -f "/usr/local/bin/antctl" ]; then
+          ANTCTL_PATH="/usr/local/bin/antctl"
+          echo "Found antctl at: $ANTCTL_PATH"
+        else
+          echo "⚠️  WARNING: $ANTCTL_BIN not found in PATH or common locations"
+        fi
+
+        if [ -n "$ANTCTL_PATH" ]; then
           if [[ "${{ inputs.keep-directories }}" == "true" ]]; then
-            echo "Running: antctl local kill --keep-directories"
-            antctl local kill --keep-directories || {
+            echo "Running: $ANTCTL_PATH local kill --keep-directories"
+            $ANTCTL_PATH local kill --keep-directories || {
               echo "⚠️  WARNING: antctl kill with keep-directories failed"
               echo "   This may indicate the network was already stopped or crashed"
               echo "   Continuing with manual process cleanup..."
               cleanup_status="partial"
             }
           else
-            echo "Running: antctl local kill"
-            antctl local kill || {
+            echo "Running: $ANTCTL_PATH local kill"
+            $ANTCTL_PATH local kill || {
               echo "⚠️  WARNING: antctl kill failed"
               echo "   This may indicate the network was already stopped or crashed"
               echo "   Continuing with manual process cleanup..."
@@ -91,39 +152,71 @@ runs:
             }
           fi
         else
-          echo "⚠️  WARNING: antctl not found in PATH"
+          echo "⚠️  WARNING: antctl not found"
           echo "   The network may not have been properly started, or binaries were not installed"
           echo "   Continuing with manual process cleanup..."
           cleanup_status="partial"
         fi
-        
-        # Stop EVM testnet process
-        echo "Stopping EVM testnet processes..."
-        if pkill -f "evm-testnet"; then
-          echo "✅ Stopped EVM testnet processes"
-        else
-          echo "ℹ️  No evm-testnet processes found (may not have been running)"
-        fi
-        
-        # Stop anvil processes (if any)
-        echo "Stopping anvil processes..."
-        if pkill -f "anvil"; then
-          echo "✅ Stopped anvil processes"
-        else
-          echo "ℹ️  No anvil processes found (may not have been running)"
-        fi
-        
-        # Kill any remaining antnode processes
-        echo "Stopping antnode processes..."
-        if pkill -f "antnode"; then
-          echo "✅ Stopped antnode processes"
-        else
-          echo "✅  No antnode processes found (antctl did its work)"
-        fi
+
+        # Platform-specific process cleanup
+        case "${{ steps.platform.outputs.platform }}" in
+          "linux"|"darwin")
+            # Stop EVM testnet process
+            echo "Stopping EVM testnet processes..."
+            if pkill -f "evm-testnet"; then
+              echo "✅ Stopped EVM testnet processes"
+            else
+              echo "ℹ️  No evm-testnet processes found (may not have been running)"
+            fi
+
+            # Stop anvil processes (if any)
+            echo "Stopping anvil processes..."
+            if pkill -f "anvil"; then
+              echo "✅ Stopped anvil processes"
+            else
+              echo "ℹ️  No anvil processes found (may not have been running)"
+            fi
+
+            # Kill any remaining antnode processes
+            echo "Stopping antnode processes..."
+            if pkill -f "antnode"; then
+              echo "✅ Stopped antnode processes"
+            else
+              echo "✅ No antnode processes found (antctl did its work)"
+            fi
+            ;;
+
+          "windows")
+            # Windows process cleanup using taskkill
+            echo "Stopping EVM testnet processes..."
+            if tasklist /FI "IMAGENAME eq evm-testnet.exe" 2>NUL | find /I "evm-testnet.exe" >NUL; then
+              taskkill /F /IM "evm-testnet.exe" /T 2>NUL || echo "⚠️  Failed to kill evm-testnet.exe"
+              echo "✅ Stopped EVM testnet processes"
+            else
+              echo "ℹ️  No evm-testnet.exe processes found (may not have been running)"
+            fi
+
+            echo "Stopping anvil processes..."
+            if tasklist /FI "IMAGENAME eq anvil.exe" 2>NUL | find /I "anvil.exe" >NUL; then
+              taskkill /F /IM "anvil.exe" /T 2>NUL || echo "⚠️  Failed to kill anvil.exe"
+              echo "✅ Stopped anvil processes"
+            else
+              echo "ℹ️  No anvil.exe processes found (may not have been running)"
+            fi
+
+            echo "Stopping antnode processes..."
+            if tasklist /FI "IMAGENAME eq antnode.exe" 2>NUL | find /I "antnode.exe" >NUL; then
+              taskkill /F /IM "antnode.exe" /T 2>NUL || echo "⚠️  Failed to kill antnode.exe"
+              echo "✅ Stopped antnode processes"
+            else
+              echo "✅ No antnode.exe processes found (antctl did its work)"
+            fi
+            ;;
+        esac
 
         # Wait a moment for processes to terminate
         sleep 2
-        
+
         echo "status=$cleanup_status" >> $GITHUB_OUTPUT
         echo "Cleanup status: $cleanup_status"
 
@@ -132,12 +225,24 @@ runs:
       shell: bash
       run: |
         echo "Collecting network logs for upload..."
-        
+
         # Create logs directory
         mkdir -p network-logs
-        
+
+        # Platform-specific log collection
+        case "${{ steps.platform.outputs.platform }}" in
+          "linux")
+            autonomi_log_dir="$HOME/.local/share/autonomi"
+            ;;
+          "darwin")
+            autonomi_log_dir="$HOME/Library/Application Support/autonomi"
+            ;;
+          "windows")
+            autonomi_log_dir="$USERPROFILE/AppData/Roaming/autonomi"
+            ;;
+        esac
+
         # Collect Autonomi logs if they exist
-        autonomi_log_dir="$HOME/.local/share/autonomi"
         if [ -d "$autonomi_log_dir" ]; then
           echo "Copying Autonomi logs from $autonomi_log_dir..."
           cp -r "$autonomi_log_dir" network-logs/autonomi-logs/ || {
@@ -149,20 +254,26 @@ runs:
         else
           echo "ℹ️  No Autonomi log directory found at $autonomi_log_dir"
         fi
-        
+
         # Collect system logs related to our processes
         echo "Collecting process information..."
-        ps aux | grep -E "(antnode|antctl|evm-testnet|anvil)" > network-logs/final-processes.txt || echo "No processes found"
-        
-        # Collect network interface information
-        echo "Collecting network information..."
-        netstat -tlnp 2>/dev/null | grep -E ":(8545|3000|4000)" > network-logs/network-ports.txt || echo "No relevant ports found"
-        
+        case "${{ steps.platform.outputs.platform }}" in
+          "linux"|"darwin")
+            ps aux | grep -E "(antnode|antctl|evm-testnet|anvil)" > network-logs/final-processes.txt || echo "No processes found"
+            netstat -tlnp 2>/dev/null | grep -E ":(8545|3000|4000)" > network-logs/network-ports.txt || echo "No relevant ports found"
+            ;;
+          "windows")
+            tasklist | findstr /I "antnode evm-testnet anvil" > network-logs/final-processes.txt || echo "No processes found"
+            netstat -an | findstr ":8545 :3000 :4000" > network-logs/network-ports.txt || echo "No relevant ports found"
+            ;;
+        esac
+
         # Create a detailed summary
-        cat > network-logs/cleanup-summary.txt << 'CLEANUP_SUMMARY_EOF'
+        cat > network-logs/cleanup-summary.txt << CLEANUP_SUMMARY_EOF
         Autonomi Network Cleanup Summary
         ===============================
         Timestamp: $(date)
+        Platform: ${{ steps.platform.outputs.platform }}
         Cleanup Status: ${{ steps.cleanup-network.outputs.status }}
         Keep Directories: ${{ inputs.keep-directories }}
         Upload Logs: ${{ inputs.upload-logs }}
@@ -170,16 +281,30 @@ runs:
         Workflow: ${{ github.workflow }}
 
         Process Cleanup Results:
-        - antctl network shutdown: $(if command -v antctl &> /dev/null; then echo "attempted"; else echo "skipped (not found)"; fi)
-        - antnode processes: $(if pkill -0 -f "antnode" 2>/dev/null; then echo "still running"; else echo "stopped"; fi)
-        - evm-testnet processes: $(if pkill -0 -f "evm-testnet" 2>/dev/null; then echo "still running"; else echo "stopped"; fi)
-        - anvil processes: $(if pkill -0 -f "anvil" 2>/dev/null; then echo "still running"; else echo "stopped"; fi)
-
-        Final Process Count: $(ps aux | grep -E "(antnode|antctl|evm-testnet|anvil)" | grep -v grep | wc -l) remaining
-
-        If cleanup status is 'partial', manual intervention may be required.
+        - antctl network shutdown: $(if command -v antctl &> /dev/null || command -v antctl.exe &> /dev/null; then echo "attempted"; else echo "skipped (not found)"; fi)
         CLEANUP_SUMMARY_EOF
-        
+
+        # Platform-specific process status checks
+        case "${{ steps.platform.outputs.platform }}" in
+          "linux"|"darwin")
+            echo "        - antnode processes: $(if pkill -0 -f "antnode" 2>/dev/null; then echo "still running"; else echo "stopped"; fi)" >> network-logs/cleanup-summary.txt
+            echo "        - evm-testnet processes: $(if pkill -0 -f "evm-testnet" 2>/dev/null; then echo "still running"; else echo "stopped"; fi)" >> network-logs/cleanup-summary.txt
+            echo "        - anvil processes: $(if pkill -0 -f "anvil" 2>/dev/null; then echo "still running"; else echo "stopped"; fi)" >> network-logs/cleanup-summary.txt
+            echo "" >> network-logs/cleanup-summary.txt
+            echo "        Final Process Count: $(ps aux | grep -E "(antnode|antctl|evm-testnet|anvil)" | grep -v grep | wc -l) remaining" >> network-logs/cleanup-summary.txt
+            ;;
+          "windows")
+            echo "        - antnode processes: $(if tasklist /FI "IMAGENAME eq antnode.exe" 2>NUL | find /I "antnode.exe" >NUL; then echo "still running"; else echo "stopped"; fi)" >> network-logs/cleanup-summary.txt
+            echo "        - evm-testnet processes: $(if tasklist /FI "IMAGENAME eq evm-testnet.exe" 2>NUL | find /I "evm-testnet.exe" >NUL; then echo "still running"; else echo "stopped"; fi)" >> network-logs/cleanup-summary.txt
+            echo "        - anvil processes: $(if tasklist /FI "IMAGENAME eq anvil.exe" 2>NUL | find /I "anvil.exe" >NUL; then echo "still running"; else echo "stopped"; fi)" >> network-logs/cleanup-summary.txt
+            echo "" >> network-logs/cleanup-summary.txt
+            echo "        Final Process Count: $(tasklist | findstr /I "antnode evm-testnet anvil" | wc -l) remaining" >> network-logs/cleanup-summary.txt
+            ;;
+        esac
+
+        echo "" >> network-logs/cleanup-summary.txt
+        echo "        If cleanup status is 'partial', manual intervention may be required." >> network-logs/cleanup-summary.txt
+
         echo "Logs collected in network-logs directory"
         ls -la network-logs/
 
@@ -187,7 +312,7 @@ runs:
       if: inputs.upload-logs == 'true'
       uses: actions/upload-artifact@v4
       with:
-        name: autonomi-network-logs-${{ github.run_id }}
+        name: autonomi-network-logs-${{ steps.platform.outputs.platform }}-${{ github.run_id }}
         path: network-logs/
         retention-days: 7
 
@@ -195,17 +320,31 @@ runs:
       shell: bash
       run: |
         echo "Cleaning up temporary files..."
-        
+
         # Remove any temporary upload directories
         rm -rf temp_uploads/ || echo "No temp_uploads directory"
         rm -rf test_temp_* || echo "No test_temp files"
-        
+
         # Remove downloaded binaries if they exist in current directory
         rm -f autonomi-binaries.zip autonomi-source.zip || echo "No binary archives to clean"
-        
+
         # Clean up any extracted source directories
         rm -rf autonomi-stable-* autonomi-rc-* || echo "No source directories to clean"
-        
+
+        # Platform-specific cleanup
+        case "${{ steps.platform.outputs.platform }}" in
+          "windows")
+            # Clean up Windows-specific temp files
+            if [ -f "evm_output.log" ]; then
+              rm -f evm_output.log || echo "Could not remove evm_output.log"
+            fi
+            ;;
+          *)
+            # Unix-like cleanup
+            rm -f evm_output.log || echo "No evm_output.log to clean"
+            ;;
+        esac
+
         echo "✅ Temporary files cleaned up"
 
     - name: Cleanup summary
@@ -214,11 +353,12 @@ runs:
         echo "=========================================="
         echo "Autonomi Network Cleanup Complete"
         echo "=========================================="
+        echo "Platform: ${{ steps.platform.outputs.platform }}"
         echo "Status: ${{ steps.cleanup-network.outputs.status }}"
         echo "Keep Directories: ${{ inputs.keep-directories }}"
         echo "Logs Uploaded: ${{ inputs.upload-logs }}"
         echo "=========================================="
-        
+
         if [[ "${{ steps.cleanup-network.outputs.status }}" == "success" ]]; then
           echo "🧹 Network cleanup completed successfully!"
         else
